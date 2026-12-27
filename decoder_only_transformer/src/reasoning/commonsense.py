@@ -1,10 +1,9 @@
-
 """Procedural commonsense reasoning problem generators."""
 
 from random import Random
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.0.1"
 
 CATEGORY = "commonsense_reasoning"
 
@@ -1025,43 +1024,27 @@ def generate_everyday_constraints(
 # 6. RULE-BASED SCENARIOS
 # ============================================================
 
+# Every scenario uses fictional policies; no outside knowledge is needed.
+# The measurements, their limits, and the policy actually affect the answer.
 RULE_SCENARIOS = (
-    (
-        "enter a storage room",
-        "has a valid access card",
-        "has completed the safety briefing",
-        "has a temporary authorization",
-        "is subject to an access restriction",
-    ),
-    (
-        "borrow a piece of equipment",
-        "has a valid membership",
-        "has completed the required training",
-        "has a supervisor's authorization",
-        "has an active borrowing restriction",
-    ),
-    (
-        "reserve a meeting room",
-        "has a registered account",
-        "has an approved reservation request",
-        "has an administrator's authorization",
-        "has an active reservation restriction",
-    ),
-    (
-        "collect a prepared package",
-        "has a valid collection code",
-        "has a matching registration",
-        "has a staff authorization",
-        "is subject to a collection restriction",
-    ),
-    (
-        "use a shared workstation",
-        "has an active account",
-        "has completed the orientation",
-        "has a temporary authorization",
-        "has an active usage restriction",
-    ),
+    ("reserve a study room", "priority points", "requested minutes",
+     "waiting-list points"),
+    ("borrow materials", "membership points", "requested items",
+     "volunteer points"),
+    ("join a workshop", "preparation points", "requested seats",
+     "participation points"),
+    ("book a practice space", "booking points", "requested minutes",
+     "waiting-list points"),
+    ("claim craft supplies", "reward points", "requested items",
+     "community points"),
 )
+
+
+def sample_threshold(rng, minimum, maximum, spread):
+    """Sample both passing and failing values, including equality."""
+    limit = rng.randint(minimum, maximum)
+    value = limit + rng.randint(-spread, spread)
+    return value, limit
 
 
 def generate_rule_based_scenarios(
@@ -1069,201 +1052,116 @@ def generate_rule_based_scenarios(
     difficulty,
     template_variant=None,
 ):
-    """Generate permission decisions under explicit rules."""
-
+    """Evaluate numerical eligibility, policy combinations and exceptions."""
     person = rng.choice(PERSON_NAMES)
+    action, primary_label, secondary_label, exception_label = rng.choice(
+        RULE_SCENARIOS
+    )
+    primary_value, primary_limit = sample_threshold(rng, 20, 100, 20)
+    primary_pass = primary_value >= primary_limit
 
-    (
-        action,
-        primary_text,
-        secondary_text,
-        exception_text,
-        restriction_text,
-    ) = rng.choice(RULE_SCENARIOS)
-
-    primary = rng.choice([True, False])
-
-    secondary = rng.choice([True, False])
-
-    exception = rng.choice([True, False])
-
-    restriction = rng.choice([True, False])
-
-    scenario_parts = [
-        f"A fictional facility has explicit rules "
-        f"for whether a person may {action}."
+    scenario = [
+        f"A fictional community center uses the following rules for "
+        f"whether {person} may {action}. Only these rules apply.",
+        f"The primary condition is at least {primary_limit} {primary_label}.",
+        f"{person} has {primary_value} {primary_label}.",
     ]
+    steps = [
+        f"The primary condition is {primary_value} >= {primary_limit}, "
+        f"which is {str(primary_pass).lower()}."
+    ]
+    parameters = {
+        "operation": "threshold_rule",
+        "person": person,
+        "action": action,
+        "primary_value": primary_value,
+        "primary_limit": primary_limit,
+    }
+    allowed = primary_pass
 
-    reasoning_steps = []
-
-    if difficulty == "easy":
-
-        operation = "single_rule"
-
-        scenario_parts.append(
-            f"Permission is granted if and only if "
-            f"the person {primary_text}."
+    if difficulty != "easy":
+        secondary_value, secondary_limit = sample_threshold(rng, 5, 60, 5)
+        secondary_pass = secondary_value <= secondary_limit
+        combination = rng.choice(("and", "or"))
+        normal = (
+            primary_pass and secondary_pass
+            if combination == "and"
+            else primary_pass or secondary_pass
         )
+        scenario.extend([
+            f"The secondary condition is at most {secondary_limit} "
+            f"{secondary_label}.",
+            f"{person} has {secondary_value} {secondary_label}.",
+            (
+                "Normal approval requires both conditions."
+                if combination == "and" else
+                "Normal approval requires at least one of the conditions."
+            ),
+        ])
+        steps.extend([
+            f"The secondary condition is {secondary_value} <= "
+            f"{secondary_limit}, which is {str(secondary_pass).lower()}.",
+            f"Under the {combination.upper()} rule, normal approval is "
+            f"{str(normal).lower()}.",
+        ])
+        parameters.update({
+            "operation": "combined_threshold_rules",
+            "secondary_value": secondary_value,
+            "secondary_limit": secondary_limit,
+            "combination": combination,
+        })
+        allowed = normal
 
-        scenario_parts.append(
-            f"The statement '{person} {primary_text}' "
-            f"is {str(primary).lower()}."
-        )
-
-        allowed = primary
-
-        reasoning_steps.append(
-            f"The required condition is "
-            f"{str(primary).lower()}."
-        )
-
-        reasoning_steps.append(
-            "Permission depends only on that condition."
-        )
-
-        parameters = {
-            "operation": operation,
-            "primary": primary,
-        }
-
-    elif difficulty == "medium":
-
-        operation = "combined_rules"
-
-        scenario_parts.append(
-            f"Permission is granted if and only if "
-            f"the person {primary_text} "
-            f"and {secondary_text}."
-        )
-
-        scenario_parts.append(
-            f"The statement '{person} {primary_text}' "
-            f"is {str(primary).lower()}."
-        )
-
-        scenario_parts.append(
-            f"The statement '{person} {secondary_text}' "
-            f"is {str(secondary).lower()}."
-        )
-
-        allowed = primary and secondary
-
-        reasoning_steps = [
-            f"The first condition is "
-            f"{str(primary).lower()}.",
-
-            f"The second condition is "
-            f"{str(secondary).lower()}.",
-
-            "Both conditions must be true "
-            "for permission to be granted.",
-        ]
-
-        parameters = {
-            "operation": operation,
-            "primary": primary,
-            "secondary": secondary,
-        }
-
-    else:
-
-        operation = "rules_with_exception"
-
-        scenario_parts.append(
-            f"Permission is normally granted when "
-            f"the person {primary_text} "
-            f"and {secondary_text}."
-        )
-
-        scenario_parts.append(
-            f"A person who {exception_text} "
-            f"may bypass both normal requirements."
-        )
-
-        scenario_parts.append(
-            f"However, a person who {restriction_text} "
-            f"is always denied permission, even with "
-            f"an authorization."
-        )
-
-        scenario_parts.append(
-            "No other rule affects permission."
-        )
-
-        facts = (
-            (primary_text, primary),
-            (secondary_text, secondary),
-            (exception_text, exception),
-            (restriction_text, restriction),
-        )
-
-        for fact_text, value in facts:
-
-            scenario_parts.append(
-                f"The statement '{person} {fact_text}' "
-                f"is {str(value).lower()}."
+        if difficulty == "hard":
+            exception_value, exception_limit = sample_threshold(
+                rng, 20, 100, 20
             )
-
-        normal_permission = primary and secondary
-
-        allowed = (
-            normal_permission or exception
-        ) and not restriction
-
-        reasoning_steps = [
-            f"The combined normal requirements are "
-            f"{str(normal_permission).lower()}.",
-
-            f"The exception is "
-            f"{str(exception).lower()}.",
-
-            f"The overriding restriction is "
-            f"{str(restriction).lower()}.",
-
-            "Permission requires either the normal "
-            "conditions or the exception, and no "
-            "overriding restriction.",
-        ]
-
-        parameters = {
-            "operation": operation,
-            "primary": primary,
-            "secondary": secondary,
-            "exception": exception,
-            "restriction": restriction,
-        }
+            exception_pass = exception_value >= exception_limit
+            restriction = rng.randrange(4) == 0
+            scenario.extend([
+                f"An exception allows approval without meeting the normal "
+                f"requirements if the person has at least {exception_limit} "
+                f"{exception_label}.",
+                f"{person} has {exception_value} {exception_label}.",
+                "An active restriction overrides both normal approval and "
+                "the exception.",
+                f"{person} has "
+                f"{'an active restriction' if restriction else 'no active restriction'}.",
+                "Approval is granted exactly when normal approval or the "
+                "exception applies and there is no active restriction.",
+            ])
+            steps.extend([
+                f"The exception condition is {exception_value} >= "
+                f"{exception_limit}, which is {str(exception_pass).lower()}.",
+                f"The overriding restriction is {str(restriction).lower()}.",
+                "Combine normal approval with the exception, then apply "
+                "the overriding restriction.",
+            ])
+            allowed = (normal or exception_pass) and not restriction
+            parameters.update({
+                "operation": "threshold_rules_with_exception",
+                "exception_value": exception_value,
+                "exception_limit": exception_limit,
+                "restriction": restriction,
+            })
+        else:
+            scenario.append("Approval is granted if and only if normal approval applies.")
+    else:
+        scenario.append("Approval is granted if and only if the primary condition holds.")
 
     answer = format_yes_no(allowed)
-
-    reasoning_steps.append(
-        f"The permission decision is {answer}."
-    )
-
-    query = (
-        f"Is {person} permitted to {action}? "
-        f"Answer Yes or No."
-    )
-
-    parameters["person"] = person
-    parameters["action"] = action
-
-    templates = build_scenario_templates(
-        " ".join(scenario_parts),
-        query,
-    )
-
+    steps.append(f"The permission decision is {answer}.")
+    query = f"Is {person} permitted to {action}? Answer Yes or No."
     index, question = select_template(
-        rng,
-        templates,
+        rng, build_scenario_templates(" ".join(scenario), query),
         template_variant,
     )
-
     return build_record(
         family="rule_based_scenarios",
         difficulty=difficulty,
         template_index=index,
         question=question,
-        reasoning=format_steps(reasoning_steps),
+        reasoning=format_steps(steps),
         answer=answer,
         parameters=parameters,
     )
@@ -1342,166 +1240,110 @@ def generate_cause_and_effect(
     difficulty,
     template_variant=None,
 ):
-    """Generate deterministic causal-chain scenarios."""
-
-    scenario_definition = rng.choice(
-        CAUSAL_SCENARIOS
-    )
-
-    chain_length = {
-        "easy": 2,
-        "medium": 3,
-        "hard": 4,
-    }[difficulty]
-
-    states = list(
-        scenario_definition["states"][:chain_length]
-    )
-
+    """Generate timed causal chains with explicit transition conditions."""
+    scenario_definition = rng.choice(CAUSAL_SCENARIOS)
     system = scenario_definition["system"]
+    chain_length = {"easy": 2, "medium": 3, "hard": 4}[difficulty]
+    states = list(scenario_definition["states"][:chain_length])
+    start_time = rng.randint(0, 120)
+    delays = [rng.randint(1, 90) for _ in range(chain_length - 1)]
 
-    initial_active = rng.choice([True, False])
+    # A cutoff is a gate on the time of the source event, not the target.
+    # It is selected near the arrival time to expose both outcomes.
+    cutoffs = [None] * len(delays)
+    if difficulty != "easy":
+        gate_count = 1 if difficulty == "medium" else rng.choice((2, 3))
+        for edge in rng.sample(range(len(delays)), gate_count):
+            source_time = start_time + sum(delays[:edge])
+            cutoffs[edge] = max(0, source_time + rng.randint(-12, 24))
 
-    blocked = False
-
-    blocked_edge = None
-
-    scenario_parts = [
-        f"Consider a simplified model of {system}.",
-
-        "Only the stated mechanisms can produce "
-        "the listed events.",
-
-        "All events other than the initial event "
-        "are initially absent.",
+    scenario = [
+        f"Consider a fictional, simplified model of {system}.",
+        "Times are whole minutes measured from the start of observation.",
+        f"The initial event '{states[0]}' occurs at minute {start_time}.",
+        "All other listed events can occur only through the rules below.",
     ]
-
-    if difficulty == "hard":
-
-        operation = "conditional_causal_chain"
-
-        blocked = rng.choice([True, False])
-
-        blocked_edge = rng.randrange(
-            chain_length - 1
-        )
-
-    elif difficulty == "medium":
-
-        operation = "sequential_causal_chain"
-
-    else:
-
-        operation = "direct_causal_effect"
-
-    for edge_index in range(chain_length - 1):
-
-        source = states[edge_index]
-
-        target = states[edge_index + 1]
-
-        if edge_index == blocked_edge:
-
-            blocker_text = scenario_definition["blocker"]
-
-            scenario_parts.append(
-                f"The event '{target}' occurs if and only if "
-                f"'{source}' occurs and the condition "
-                f"'{blocker_text}' is false."
-            )
-
+    for edge, delay in enumerate(delays):
+        source, target = states[edge:edge + 2]
+        cutoff = cutoffs[edge]
+        if cutoff is None:
+            rule = f"If '{source}' occurs, '{target}' occurs exactly {delay} minutes later."
         else:
-
-            scenario_parts.append(
-                f"The event '{target}' occurs if and only if "
-                f"'{source}' occurs."
+            rule = (
+                f"If '{source}' occurs at or before minute {cutoff}, "
+                f"'{target}' occurs exactly {delay} minutes later. "
+                f"Otherwise '{target}' never occurs."
             )
+        scenario.append(rule)
 
-    scenario_parts.append(
-        f"The initial event '{states[0]}' "
-        f"{'occurs' if initial_active else 'does not occur'}."
-    )
-
-    if blocked_edge is not None:
-
-        scenario_parts.append(
-            f"The condition "
-            f"'{scenario_definition['blocker']}' "
-            f"is {str(blocked).lower()}."
-        )
-
-    scenario_parts.append(
-        "Assume enough time passes for all permitted "
-        "effects to occur."
-    )
-
-    active = initial_active
-
-    reasoning_steps = [
-        f"The initial event is "
-        f"{'present' if active else 'absent'}."
-    ]
-
-    for edge_index in range(chain_length - 1):
-
-        source = states[edge_index]
-
-        target = states[edge_index + 1]
-
-        if edge_index == blocked_edge:
-
-            active = active and not blocked
-
-            reasoning_steps.append(
-                f"The transition from '{source}' to "
-                f"'{target}' also requires the blocking "
-                f"condition to be false. The blocking "
-                f"condition is {str(blocked).lower()}."
+    steps = [f"The initial event occurs at minute {start_time}."]
+    arrival = start_time
+    for edge, delay in enumerate(delays):
+        source, target = states[edge:edge + 2]
+        cutoff = cutoffs[edge]
+        if arrival is None:
+            steps.append(f"'{source}' never occurs, so '{target}' cannot occur.")
+        elif cutoff is not None and arrival > cutoff:
+            steps.append(
+                f"'{source}' occurs at minute {arrival}, after the cutoff "
+                f"at minute {cutoff}, so '{target}' never occurs."
             )
+            arrival = None
+        else:
+            if cutoff is not None:
+                steps.append(
+                    f"'{source}' occurs at minute {arrival}, meeting "
+                    f"the cutoff at minute {cutoff}."
+                )
+            next_arrival = arrival + delay
+            steps.append(
+                f"'{target}' occurs at minute {arrival} + {delay} = {next_arrival}."
+            )
+            arrival = next_arrival
 
-        reasoning_steps.append(
-            f"The event '{target}' is "
-            f"{'present' if active else 'absent'}."
+    parameters = {
+        "operation": "timed_causal_chain",
+        "system": system,
+        "states": states,
+        "start_time": start_time,
+        "delays": delays,
+        "cutoffs": cutoffs,
+    }
+    # Vary the actual reasoning target, not just the surface wording.
+    query_type = rng.choice(("by_deadline", "occurrence_time"))
+    parameters["query_type"] = query_type
+    if query_type == "by_deadline":
+        deadline = max(0, start_time + sum(delays) + rng.randint(-30, 30))
+        parameters["deadline"] = deadline
+        query = (
+            f"Will '{states[-1]}' occur at or before minute {deadline}? "
+            "Answer Yes or No."
         )
-
-    answer = format_yes_no(active)
-
-    reasoning_steps.append(
-        f"The final event occurs: {answer}."
-    )
-
-    query = (
-        f"Will the event '{states[-1]}' occur? "
-        f"Answer Yes or No."
-    )
-
-    templates = build_scenario_templates(
-        " ".join(scenario_parts),
-        query,
-    )
+        answer = format_yes_no(arrival is not None and arrival <= deadline)
+        if arrival is None:
+            steps.append("The final event never occurs, so it cannot meet the deadline.")
+        else:
+            steps.append(f"Compare arrival at minute {arrival} with deadline {deadline}.")
+    else:
+        query = (
+            f"At what minute will '{states[-1]}' occur? "
+            "Give the minute as an integer, or Never if it cannot occur."
+        )
+        answer = "Never" if arrival is None else str(arrival)
+    steps.append(f"The answer is {answer}.")
 
     index, question = select_template(
-        rng,
-        templates,
+        rng, build_scenario_templates(" ".join(scenario), query),
         template_variant,
     )
-
     return build_record(
         family="cause_and_effect",
         difficulty=difficulty,
         template_index=index,
         question=question,
-        reasoning=format_steps(reasoning_steps),
+        reasoning=format_steps(steps),
         answer=answer,
-        parameters={
-            "operation": operation,
-            "system": system,
-            "states": states,
-            "initial_active": initial_active,
-            "blocked": blocked,
-            "blocked_edge": blocked_edge,
-            "blocker": scenario_definition["blocker"],
-        },
+        parameters=parameters,
     )
 
 

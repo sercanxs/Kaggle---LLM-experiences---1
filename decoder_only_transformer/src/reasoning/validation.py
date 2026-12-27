@@ -1,4 +1,3 @@
-
 """Independent validation for procedural reasoning records."""
 
 import json
@@ -11,7 +10,7 @@ from itertools import product
 from operator import add, sub, mul, truediv
 
 
-MODULE_VERSION = "1.0.1"
+MODULE_VERSION = "1.0.2"
 
 REQUIRED_FIELDS = {
     "category",
@@ -933,6 +932,39 @@ def solve_rule_based_scenarios(p):
             ]) == 2
         )
 
+    if operation in {
+        "threshold_rule",
+        "combined_threshold_rules",
+        "threshold_rules_with_exception",
+    }:
+        def integer_difference(value_key, limit_key):
+            value, limit = p[value_key], p[limit_key]
+            require(
+                type(value) is int and type(limit) is int
+                and value >= 0 and limit >= 0,
+                "Invalid numerical permission condition.",
+            )
+            return value - limit
+
+        primary = integer_difference("primary_value", "primary_limit") >= 0
+        if operation == "threshold_rule":
+            return yes_no(primary)
+
+        secondary = integer_difference("secondary_limit", "secondary_value") >= 0
+        require(p["combination"] in ("and", "or"), "Unknown permission combination.")
+        passed_conditions = int(primary) + int(secondary)
+        needed_conditions = 2 if p["combination"] == "and" else 1
+        if operation == "combined_threshold_rules":
+            return yes_no(passed_conditions >= needed_conditions)
+
+        require(type(p["restriction"]) is bool, "Invalid permission restriction.")
+        exception = integer_difference("exception_value", "exception_limit") >= 0
+        if p["restriction"]:
+            return "No"
+        if exception:
+            return "Yes"
+        return yes_no(passed_conditions >= needed_conditions)
+
     raise ValueError(
         f"Unsupported permission operation: {operation}"
     )
@@ -940,6 +972,50 @@ def solve_rule_based_scenarios(p):
 
 def solve_cause_and_effect(p):
     """Evaluate reachability through a deterministic causal chain."""
+
+    if p.get("operation") == "timed_causal_chain":
+        states = p["states"]
+        delays = p["delays"]
+        cutoffs = p["cutoffs"]
+        start = p["start_time"]
+        require(
+            isinstance(states, list)
+            and len(states) >= 2
+            and all(isinstance(state, str) and state for state in states)
+            and len(set(states)) == len(states),
+            "Invalid timed causal states.",
+        )
+        require(
+            isinstance(delays, list) and isinstance(cutoffs, list)
+            and len(delays) == len(cutoffs) == len(states) - 1,
+            "Timed causal transitions do not match the states.",
+        )
+        require(type(start) is int and start >= 0, "Invalid causal start time.")
+        require(
+            all(type(delay) is int and delay > 0 for delay in delays),
+            "Invalid causal delay.",
+        )
+        require(
+            all(cutoff is None or (type(cutoff) is int and cutoff >= 0)
+                for cutoff in cutoffs),
+            "Invalid causal cutoff.",
+        )
+
+        # Independent closed-form solver: the final event is reachable
+        # exactly when every source-event prefix time meets its gate.
+        reachable = all(
+            cutoff is None or start + sum(delays[:edge]) <= cutoff
+            for edge, cutoff in enumerate(cutoffs)
+        )
+        final_time = start + sum(delays)
+        query = p["query_type"]
+        if query == "occurrence_time":
+            return str(final_time) if reachable else "Never"
+        if query == "by_deadline":
+            deadline = p["deadline"]
+            require(type(deadline) is int and deadline >= 0, "Invalid causal deadline.")
+            return yes_no(reachable and final_time <= deadline)
+        raise ValueError(f"Unsupported timed causal query: {query}")
 
     states = p["states"]
 
@@ -2170,6 +2246,61 @@ def run_self_tests(strict=True):
                 "major_quantity": 2, "minor_quantity": 1,
             }, f"{2 * factor + 1} {small_unit}"),
         ])
+
+    # Known-answer cases for numerical rules and timed causal chains.
+    for value, limit, expected in ((19, 20, "No"), (20, 20, "Yes"), (21, 20, "Yes")):
+        cases.append(("rule_based_scenarios", {
+            "operation": "threshold_rule",
+            "primary_value": value, "primary_limit": limit,
+        }, expected))
+
+    for primary, secondary, combination, expected in (
+        (10, 9, "and", "Yes"), (10, 10, "and", "Yes"),
+        (9, 9, "and", "No"), (10, 11, "and", "No"),
+        (9, 9, "or", "Yes"), (10, 11, "or", "Yes"),
+        (9, 11, "or", "No"),
+    ):
+        cases.append(("rule_based_scenarios", {
+            "operation": "combined_threshold_rules",
+            "primary_value": primary, "primary_limit": 10,
+            "secondary_value": secondary, "secondary_limit": 10,
+            "combination": combination,
+        }, expected))
+
+    for primary, secondary, exception, restriction, expected in (
+        (9, 11, 10, False, "Yes"),
+        (9, 11, 9, False, "No"),
+        (10, 10, 9, False, "Yes"),
+        (10, 10, 10, True, "No"),
+        (9, 11, 10, True, "No"),
+    ):
+        cases.append(("rule_based_scenarios", {
+            "operation": "threshold_rules_with_exception",
+            "primary_value": primary, "primary_limit": 10,
+            "secondary_value": secondary, "secondary_limit": 10,
+            "combination": "and", "exception_value": exception,
+            "exception_limit": 10, "restriction": restriction,
+        }, expected))
+
+    for cutoffs, query, deadline, expected in (
+        ([None, None, None], "occurrence_time", None, "34"),
+        ([10, 15, 22], "occurrence_time", None, "34"),
+        ([9, None, None], "occurrence_time", None, "Never"),
+        ([None, 14, None], "occurrence_time", None, "Never"),
+        ([None, None, 21], "occurrence_time", None, "Never"),
+        ([10, 15, 22], "by_deadline", 34, "Yes"),
+        ([10, 15, 22], "by_deadline", 33, "No"),
+        ([9, None, None], "by_deadline", 100, "No"),
+        ([None, None, None], "by_deadline", 35, "Yes"),
+    ):
+        parameters = {
+            "operation": "timed_causal_chain",
+            "states": ["A", "B", "C", "D"], "start_time": 10,
+            "delays": [5, 7, 12], "cutoffs": cutoffs, "query_type": query,
+        }
+        if deadline is not None:
+            parameters["deadline"] = deadline
+        cases.append(("cause_and_effect", parameters, expected))
 
     results = []
 

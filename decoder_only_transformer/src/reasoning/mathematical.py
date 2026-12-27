@@ -1,4 +1,3 @@
-
 """Procedural mathematical reasoning problem generators."""
 
 from fractions import Fraction
@@ -6,7 +5,7 @@ from math import gcd
 from random import Random
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.0.1"
 
 CATEGORY = "mathematical_reasoning"
 
@@ -214,7 +213,7 @@ def generate_fractions(
 
     if difficulty == "easy":
 
-        d1 = rng.randint(2, 12)
+        d1 = rng.randint(2, 40)
         d2 = d1
 
         n1 = rng.randint(1, d1 - 1)
@@ -358,7 +357,7 @@ def generate_percentages(
 
     if difficulty == "easy":
 
-        base = rng.randint(1, 200) * 20
+        base = rng.randint(1, 2_000) * 20
         rate = rng.choice([5, 10, 20, 25, 50, 75])
 
         operation = "percentage_of"
@@ -822,7 +821,7 @@ def generate_unit_conversions(
 
         operation = "large_to_small"
 
-        quantity = rng.randint(2, 100)
+        quantity = rng.randint(2, 2_000)
         answer = quantity * factor
 
         source_unit = large_unit
