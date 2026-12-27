@@ -19,7 +19,7 @@ import tempfile
 from . import training
 from . import checkpoint as reasoning_checkpoint
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 
 ORIGINAL_MODEL_CONFIG = {
     "vocab_size": 32000,
@@ -159,6 +159,16 @@ def verify_training_boundary(authorization, device, *, actual_fine_tuning_execut
                              production_checkpoint_snapshot, strict=True):
     """Audit the existing fail-closed policy; never authorize or run training."""
     gate = training.evaluate_training_authorization(authorization, device)
+    mode = gate["authorization_mode"]
+    runtime_checks = {"fine_tuning_requested", "cuda_requirement_satisfied",
+                      "cuda_device_requested", "actual_cuda_available"}
+    if mode == "approved_procedural_exception":
+        policy_valid = all(value is True for name, value in gate["checks"].items()
+                           if name not in runtime_checks)
+    else:
+        policy_valid = (mode == "verified_contamination_screening"
+                        and gate["checks"].get("benchmark_contamination_verified") is False
+                        and gate["checks"].get("no_detected_contamination") is True)
     checks = {
         "mandatory_contamination_verification": authorization.get("require_contamination_verification") is True,
         "contamination_override_disabled": authorization.get("allow_contamination_policy_override") is False,
@@ -166,7 +176,7 @@ def verify_training_boundary(authorization, device, *, actual_fine_tuning_execut
         "training_not_requested": authorization.get("fine_tuning_requested") is False,
         "base_checkpoint_protection_enabled": authorization.get("base_checkpoint_protection_enabled") is True,
         "strict_integrity_checks_enabled": authorization.get("strict_integrity_checks_enabled") is True,
-        "contamination_gate_blocks_training": gate["checks"]["benchmark_contamination_verified"] is False,
+        "contamination_policy_boundary_valid": policy_valid,
         "training_unauthorized": gate["authorized"] is False,
         "no_actual_fine_tuning": actual_fine_tuning_executed is False,
         "no_pretrained_parameter_updates": type(pretrained_parameter_updates) is int and pretrained_parameter_updates == 0,
@@ -176,6 +186,8 @@ def verify_training_boundary(authorization, device, *, actual_fine_tuning_execut
         "checkpoint_schema_compatible": reasoning_checkpoint.CHECKPOINT_SCHEMA_VERSION == training.CHECKPOINT_SCHEMA_VERSION,
     }
     result = _report(checks, strict, authorization_report=gate,
+                     authorization_mode=mode,
+                     procedural_exception_verified=(mode == "approved_procedural_exception" and policy_valid),
                      benchmark_contamination_status=("NOT VERIFIED" if checks["benchmark_contamination_unverified"] else "UNEXPECTED"),
                      actual_fine_tuning_executed=actual_fine_tuning_executed,
                      pretrained_parameter_updates=pretrained_parameter_updates)
@@ -557,6 +569,29 @@ def _synthetic_authorization():
     }
 
 
+def _synthetic_exception_authorization():
+    evidence = {
+        "policy_version": "1.1.0", "scope": "internally_generated_procedural_dataset_only",
+        "approved": True, "eligible": True, "requirements_satisfied": True,
+        "dataset_provenance": {"generation_method": "procedural", "external_datasets_used": False,
+                               "external_teacher_models_used": False, "external_questions_copied": False},
+        "llm_generated_examples_used": False, "independent_answer_validation_passed": True,
+        "deduplication_passed": True, "split_isolation_passed": True,
+        "allowed_external_licenses": ["cc0-1.0", "public-domain"],
+        "reference_downloads_performed": False, "screening_performed": False,
+        "exact_matches": None, "normalized_matches": None, "near_duplicate_matches": None,
+        "allow_training_with_detected_contamination": False, "allow_contamination_free_claims": False,
+        "scientific_limitations": ["Benchmark screening was not performed."],
+    }
+    for key in ("policy_amendment_sha256", "eligibility_report_sha256", "authorization_report_sha256",
+                "fine_tuning_config_sha256", "train_dataset_sha256", "validation_dataset_sha256"):
+        evidence[key] = "a" * 64
+    exception = dict(_synthetic_authorization(), dataset_preparation_complete=True,
+                     benchmark_contamination_requirement_satisfied=True, authorization_mode="approved_procedural_exception",
+                     benchmark_contamination_verified=False, procedural_exception_evidence=evidence)
+    return exception
+
+
 def _boundary_fixture(authorization, **changes):
     args = {
         "actual_fine_tuning_executed": False, "pretrained_parameter_updates": 0,
@@ -615,6 +650,17 @@ def run_configuration_tests(strict=True):
     checks["unexpected_production_checkpoint_rejected"] = not _boundary_fixture(
         authorization, production_checkpoint_snapshot={"unexpected.pt": {}}
     )["passed"]
+    exception = _synthetic_exception_authorization()
+    exception_status = _boundary_fixture(exception)
+    checks["approved_exception_boundary_valid"] = (
+        exception_status["passed"] and exception_status["procedural_exception_verified"]
+        and exception_status["benchmark_contamination_status"] == "NOT VERIFIED"
+        and exception_status["authorization_report"]["authorized"] is False)
+    invalid = deepcopy(exception)
+    invalid["procedural_exception_evidence"]["eligible"] = False
+    checks["ineligible_exception_rejected"] = not _boundary_fixture(invalid)["passed"]
+    checks["detected_contamination_rejected"] = not _boundary_fixture(
+        dict(exception, detected_contamination=True))["passed"]
     class DatasetFixture:
         def __init__(self, values):
             self.values = list(values)
@@ -793,6 +839,8 @@ def get_module_metadata():
         "checkpoint_schema_version": reasoning_checkpoint.CHECKPOINT_SCHEMA_VERSION,
         "training_authorization_owned_by": "training.py",
         "mandatory_contamination_policy_preserved": True,
+        "scoped_procedural_exception_supported": True,
+        "default_contamination_verification_required": True,
         "fine_tuned_model_verification": "NOT APPLICABLE WITHOUT A FINE-TUNED MODEL",
         "synthetic_self_tests_only": True,
     }
