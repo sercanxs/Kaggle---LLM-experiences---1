@@ -11,7 +11,7 @@ from itertools import product
 from operator import add, sub, mul, truediv
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.0.1"
 
 REQUIRED_FIELDS = {
     "category",
@@ -328,6 +328,7 @@ def solve_unit_conversions(p):
         ("hours", "minutes"): 60,
         ("minutes", "seconds"): 60,
         ("days", "hours"): 24,
+        ("weeks", "days"): 7,
         ("h", "min"): 60,
         ("min", "s"): 60,
         ("h", "s"): 3600,
@@ -2135,6 +2136,40 @@ def run_self_tests(strict=True):
             "12",
         ),
     ]
+
+    # Regression cases for every supported procedural unit pair.
+    # Fixed reference factors remain independent of generator code.
+    unit_reference_cases = (
+        ('kilometers', 'meters', 1000),
+        ('meters', 'centimeters', 100),
+        ('centimeters', 'millimeters', 10),
+        ('kilograms', 'grams', 1000),
+        ('grams', 'milligrams', 1000),
+        ('liters', 'milliliters', 1000),
+        ('hours', 'minutes', 60),
+        ('minutes', 'seconds', 60),
+        ('days', 'hours', 24),
+        ('weeks', 'days', 7),
+    )
+
+    for large_unit, small_unit, factor in unit_reference_cases:
+        common = {
+            "large_unit": large_unit,
+            "small_unit": small_unit,
+            "factor": factor,
+        }
+        cases.extend([
+            ("unit_conversions", {
+                **common, "operation": "large_to_small", "quantity": 3,
+            }, f"{3 * factor} {small_unit}"),
+            ("unit_conversions", {
+                **common, "operation": "small_to_large", "quantity": 1,
+            }, f"1/{factor} {large_unit}"),
+            ("unit_conversions", {
+                **common, "operation": "mixed_to_small",
+                "major_quantity": 2, "minor_quantity": 1,
+            }, f"{2 * factor + 1} {small_unit}"),
+        ])
 
     results = []
 
