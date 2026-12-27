@@ -27,15 +27,15 @@ from tokenizers import Tokenizer
 # MODULE CONFIGURATION
 # ============================================================
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.0.1"
 
 DEFAULT_HASH_CHUNK_SIZE = 1024 * 1024
 
 DEFAULT_SPECIAL_TOKENS = {
-    "<pad>": 0,
-    "<bos>": 1,
-    "<eos>": 2,
-    "<unk>": 3,
+    "[PAD]": 0,
+    "[BOS]": 1,
+    "[EOS]": 2,
+    "[UNK]": 3,
 }
 
 DEFAULT_TEST_CASES = {
@@ -889,7 +889,7 @@ def verify_tokenizer(
         expected_special_tokens=special_tokens,
     )
 
-    unknown_token_id = special_tokens.get("<unk>")
+    unknown_token_id = special_tokens.get("[UNK]")
 
     roundtrip_report = verify_roundtrip(
         tokenizer=tokenizer,
