@@ -14,7 +14,7 @@ import json
 import math
 import random
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 CHECKPOINT_SCHEMA_VERSION = 1
 IGNORE_INDEX = -100
 
@@ -144,6 +144,45 @@ def validate_training_plan(plan, strict=True):
     return report
 
 
+def _procedural_exception_checks(authorization):
+    """Validate scoped evidence; never convert unknown screening into verification."""
+    evidence = authorization.get("procedural_exception_evidence")
+    evidence = evidence if isinstance(evidence, Mapping) else {}
+    provenance = evidence.get("dataset_provenance", {})
+    provenance = provenance if isinstance(provenance, Mapping) else {}
+    checks = {
+        "exception_policy_version": evidence.get("policy_version") == "1.1.0",
+        "exception_scope": evidence.get("scope") == "internally_generated_procedural_dataset_only",
+        "exception_approved": evidence.get("approved") is True,
+        "exception_eligible": evidence.get("eligible") is True,
+        "exception_requirements_verified": evidence.get("requirements_satisfied") is True,
+        "procedural_generation": provenance.get("generation_method") == "procedural",
+        "no_external_datasets": provenance.get("external_datasets_used") is False,
+        "no_external_teachers": provenance.get("external_teacher_models_used") is False,
+        "no_copied_questions": provenance.get("external_questions_copied") is False,
+        "no_llm_generated_examples": evidence.get("llm_generated_examples_used") is False,
+        "independent_validation": evidence.get("independent_answer_validation_passed") is True,
+        "deduplication": evidence.get("deduplication_passed") is True,
+        "split_isolation": evidence.get("split_isolation_passed") is True,
+        "license_policy_preserved": evidence.get("allowed_external_licenses") == ["cc0-1.0", "public-domain"],
+        "no_unapproved_access": evidence.get("reference_downloads_performed") is False,
+        "screening_not_performed": evidence.get("screening_performed") is False,
+        "contamination_not_verified": authorization.get("benchmark_contamination_verified") is False,
+        "unknown_match_counts": all(key in evidence and evidence[key] is None for key in
+                                    ("exact_matches", "normalized_matches", "near_duplicate_matches")),
+        "detected_contamination_prohibited": evidence.get("allow_training_with_detected_contamination") is False,
+        "contamination_free_claim_prohibited": evidence.get("allow_contamination_free_claims") is False,
+        "limitations_documented": isinstance(evidence.get("scientific_limitations"), list)
+            and bool(evidence["scientific_limitations"])
+            and all(isinstance(v, str) and v.strip() for v in evidence["scientific_limitations"]),
+    }
+    for key in ("policy_amendment_sha256", "eligibility_report_sha256",
+                "authorization_report_sha256", "fine_tuning_config_sha256",
+                "train_dataset_sha256", "validation_dataset_sha256"):
+        checks[key + "_valid"] = _valid_digest(evidence.get(key))
+    return checks
+
+
 def evaluate_training_authorization(authorization, device):
     """Check explicit notebook authorization without modifying its policy.
 
@@ -153,6 +192,15 @@ def evaluate_training_authorization(authorization, device):
     if not isinstance(authorization, Mapping):
         raise TypeError("Authorization must be a mapping.")
     checks = {key: authorization.get(key) is True for key in _REQUIRED_TRUE}
+    mode = authorization.get("authorization_mode", "verified_contamination_screening")
+    checks["authorization_mode_valid"] = mode in (
+        "verified_contamination_screening", "approved_procedural_exception")
+    if mode == "approved_procedural_exception":
+        checks.pop("benchmark_contamination_verified")
+        checks.update(_procedural_exception_checks(authorization))
+    checks["no_detected_contamination"] = (
+        authorization.get("detected_contamination", False) is False
+    )
     checks["contamination_override_disabled"] = (
         authorization.get("allow_contamination_policy_override") is False
     )
@@ -169,6 +217,8 @@ def evaluate_training_authorization(authorization, device):
         except (ImportError, RuntimeError, ValueError, TypeError):
             pass
     report = _report(checks)
+    report["authorization_mode"] = mode
+    report["benchmark_contamination_verified"] = authorization.get("benchmark_contamination_verified") is True
     report["authorized"] = report["passed"]
     report["status"] = "AUTHORIZED" if report["passed"] else "BLOCKED"
     return report
@@ -540,6 +590,15 @@ def execute_fine_tuning(*, base_model, train_dataset, validation_dataset, plan,
     for key in ("base_model_state_sha256", "base_checkpoint_sha256", "tokenizer_sha256",
                 "train_dataset_sha256", "validation_dataset_sha256", "fine_tuning_config_sha256"):
         _require(_valid_digest(identity.get(key)), "Missing or invalid source digest: " + key)
+    if gate["authorization_mode"] == "approved_procedural_exception":
+        evidence = authorization["procedural_exception_evidence"]
+        for key in ("policy_amendment_sha256", "eligibility_report_sha256",
+                    "authorization_report_sha256", "fine_tuning_config_sha256",
+                    "train_dataset_sha256", "validation_dataset_sha256"):
+            _require(identity.get(key) == evidence[key], "Authorization identity mismatch: " + key)
+        identity["authorization_mode"] = gate["authorization_mode"]
+        identity["procedural_exception_evidence_sha256"] = _sha256(evidence)
+        identity["benchmark_contamination_verified"] = False
     identity["training_plan_sha256"] = _sha256(asdict(plan))
     base_sha = identity["base_model_state_sha256"]
     _base_status(base_model, base_sha)
@@ -548,6 +607,11 @@ def execute_fine_tuning(*, base_model, train_dataset, validation_dataset, plan,
     _require(not set(train_dataset.record_ids).intersection(validation_dataset.record_ids),
              "Train and validation record IDs overlap.")
     _guard(authorization, device)
+    authorization_digest = _sha256(dict(authorization))
+    def guard_unchanged():
+        _require(_sha256(dict(authorization)) == authorization_digest,
+                 "Training authorization changed during execution.")
+        return _guard(authorization, device)
     original_rng = _capture_rng(device)
     model = None
     try:
@@ -574,11 +638,11 @@ def execute_fine_tuning(*, base_model, train_dataset, validation_dataset, plan,
                 resume_checkpoint, model, optimizer, scheduler, plan, identity, device
             )
         for epoch_index in range(start_epoch, plan.epochs):
-            _guard(authorization, device)
+            guard_unchanged()
             loader, sampler = _make_loader(train_dataset, plan, epoch_index, True)
             train = _train_epoch(
                 model, loader, optimizer, scheduler, device, plan,
-                before_update=lambda: _guard(authorization, device),
+                before_update=guard_unchanged,
             )
             validate_result(train, train_dataset, plan.train_micro_batches_per_epoch)
             _require(train["optimizer_updates"] == plan.optimizer_steps_per_epoch,
@@ -605,7 +669,7 @@ def execute_fine_tuning(*, base_model, train_dataset, validation_dataset, plan,
                         progress_callback(deepcopy(history["epochs"][-1]))
                 finally:
                     _restore_rng(callback_rng, device)
-        _guard(authorization, device)
+        guard_unchanged()
         _require(scheduler.completed_steps == plan.total_optimizer_steps, "Training step budget mismatch.")
         model.eval()
         final_checkpoint = _checkpoint_payload(model, optimizer, scheduler, plan, identity, history, device)
@@ -665,6 +729,45 @@ def run_configuration_tests(strict=True):
         checks["production_gate_before_model_access"] = True
     else:
         checks["production_gate_before_model_access"] = False
+    evidence = {
+        "policy_version": "1.1.0", "scope": "internally_generated_procedural_dataset_only",
+        "approved": True, "eligible": True, "requirements_satisfied": True,
+        "dataset_provenance": {"generation_method": "procedural", "external_datasets_used": False,
+                               "external_teacher_models_used": False, "external_questions_copied": False},
+        "llm_generated_examples_used": False, "independent_answer_validation_passed": True,
+        "deduplication_passed": True, "split_isolation_passed": True,
+        "allowed_external_licenses": ["cc0-1.0", "public-domain"],
+        "reference_downloads_performed": False, "screening_performed": False,
+        "exact_matches": None, "normalized_matches": None, "near_duplicate_matches": None,
+        "allow_training_with_detected_contamination": False, "allow_contamination_free_claims": False,
+        "scientific_limitations": ["Benchmark screening was not performed."],
+    }
+    for key in ("policy_amendment_sha256", "eligibility_report_sha256", "authorization_report_sha256",
+                "fine_tuning_config_sha256", "train_dataset_sha256", "validation_dataset_sha256"):
+        evidence[key] = "a" * 64
+    exception = dict(approvals, authorization_mode="approved_procedural_exception",
+                     benchmark_contamination_verified=False, procedural_exception_evidence=evidence)
+    valid = evaluate_training_authorization(exception, "cpu")
+    checks["exception_policy_valid_without_cuda"] = all(v for k, v in valid["checks"].items()
+        if k not in ("cuda_device_requested", "actual_cuda_available"))
+    checks["exception_cpu_blocked"] = not valid["authorized"]
+    checks["exception_not_contamination_verified"] = valid["benchmark_contamination_verified"] is False
+    for key in evidence:
+        mutated = deepcopy(exception)
+        del mutated["procedural_exception_evidence"][key]
+        result = evaluate_training_authorization(mutated, "cpu")
+        checks["exception_missing_" + key] = any(not v for k, v in result["checks"].items()
+            if k not in ("cuda_device_requested", "actual_cuda_available"))
+    for key, value in (("approved", 1), ("eligible", False), ("exact_matches", 1),
+                       ("near_duplicate_matches", 0), ("allow_contamination_free_claims", True),
+                       ("reference_downloads_performed", True), ("llm_generated_examples_used", True)):
+        mutated = deepcopy(exception)
+        mutated["procedural_exception_evidence"][key] = value
+        result = evaluate_training_authorization(mutated, "cpu")
+        checks["exception_invalid_" + key] = any(not v for k, v in result["checks"].items()
+            if k not in ("cuda_device_requested", "actual_cuda_available"))
+    checks["detected_contamination_rejected"] = not evaluate_training_authorization(
+        dict(exception, detected_contamination=True), "cpu")["checks"]["no_detected_contamination"]
     report = _report(checks)
     if strict:
         _require(report["passed"], "Configuration self-tests failed.")
@@ -803,7 +906,9 @@ def get_module_metadata():
         "loss_supervision": "response_only",
         "accumulation": "supervised_token_weighted",
         "resume_granularity": "completed_epoch",
-        "mandatory_contamination_verification": True,
+        "mandatory_contamination_verification": False,
+        "default_contamination_verification_required": True,
+        "scoped_procedural_exception_supported": True,
         "contamination_override_supported": False,
         "synthetic_self_tests_isolated": True,
     }
