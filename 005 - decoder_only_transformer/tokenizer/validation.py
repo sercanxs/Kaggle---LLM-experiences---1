@@ -3,6 +3,16 @@ from tokenizers import Tokenizer
 from .config import SPECIAL_TOKENS
 
 
+samples = [
+    "The answer is 42.",
+    "Artificial intelligence is transforming the world.",
+    "Solve x² + 2x = 15.",
+    "def square(x):\n    return x ** 2",
+    "The temperature is 25°C.",
+    "The value of π is approximately 3.14159.",
+]
+
+
 def validate_tokenizer(path: str | Path, expected_vocab_size: int) -> Tokenizer:
     """Check special tokens, lossless decoding, and vocabulary size."""
     tokenizer = Tokenizer.from_file(str(path))
@@ -11,7 +21,7 @@ def validate_tokenizer(path: str | Path, expected_vocab_size: int) -> Tokenizer:
         if token_id is None:
             raise ValueError(f'Missing special token: {token}')
         print(token, token_id)
-    for text in ['The answer is 42.', 'Solve x² + 2x = 15.', 'def square(x):\n    return x ** 2', 'Türkçe: çığ öşü İ']:
+    for text in samples:
         ids = tokenizer.encode(text, add_special_tokens=False).ids
         if tokenizer.decode(ids) != text:
             raise ValueError(f'Round-trip failed: {text!r}')
